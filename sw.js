@@ -3,7 +3,7 @@
 // NIEUWE VERSIE UITBRENGEN: verhoog VERSIE hieronder én "versie" in versie.json.
 // Iedereen blijft op de oude versie tot hij zelf op "Bijwerken" tikt.
 // Kiest iemand "Later", dan komt de vraag terug bij de volgende keer openen.
-const VERSIE = "1.9.4";
+const VERSIE = "1.9.5";
 const PREFIX = "dart-";
 const CACHE = PREFIX + VERSIE;
 const META = PREFIX + "meta";
@@ -11,6 +11,23 @@ const META = PREFIX + "meta";
 // update.js staat er bewust niet bij: die moet altijd de nieuwste zijn.
 const SHELL = ["./", "index.html", "kroeg.html", "manifest.webmanifest", "kroeg.webmanifest", "icon-192.png"];
 const SHELL_URLS = new Set(SHELL.map(p => new URL(p, self.registration.scope).href));
+
+// Cloudflare Pages haalt ".html" van adressen af (/kroeg.html -> /kroeg) en stuurt door.
+// Een doorgestuurd antwoord mag een service worker niet aan een pagina geven (ERR_FAILED),
+// dus maken we er een gewoon antwoord van.
+function schoon(r) {
+  if (!r || !r.redirected) return r;
+  return r.blob().then(b => new Response(b, { status: r.status, statusText: r.statusText, headers: r.headers }));
+}
+// Vers ophalen; bij het openen van een pagina (navigate) mag je de Request niet aanpassen.
+function vers(req) {
+  const p = req.mode === "navigate" ? fetch(req.url, { cache: "no-cache", credentials: "same-origin" }) : fetch(req, { cache: "no-cache" });
+  return p.then(schoon).catch(() => fetch(req));
+}
+// /kroeg (zonder .html) hoort bij hetzelfde app-bestand als /kroeg.html
+function sleutel(url) {
+  return url.origin + url.pathname.replace(/\/kroeg$/, "/kroeg.html").replace(/\/index$/, "/");
+}
 
 // ---------- Welke versie heeft de gebruiker goedgekeurd? ----------
 async function leesAkkoord() {
@@ -28,7 +45,7 @@ async function opruimen(houd) {
 // ---------- Installeren: nieuwe versie alvast ophalen, nog niet gebruiken ----------
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(CACHE).then(c => Promise.all(SHELL.map(p =>
-    fetch(new Request(p, { cache: "reload" })).then(r => { if (r.ok) return c.put(new URL(p, self.registration.scope).href, r); }).catch(() => {})
+    fetch(new Request(p, { cache: "reload" })).then(schoon).then(r => { if (r && r.ok) return c.put(new URL(p, self.registration.scope).href, r); }).catch(() => {})
   ))));
 });
 
@@ -72,19 +89,19 @@ self.addEventListener("fetch", e => {
   if (req.headers.has("range")) return;                                 // video's laten streamen
   if (url.pathname.endsWith("/versie.json")) return;                    // altijd vers
 
-  const key = url.origin + url.pathname;
+  const key = sleutel(url);
   if (SHELL_URLS.has(key)) {
     // App-bestanden van de goedgekeurde versie
     e.respondWith((async () => {
       const akkoord = (await leesAkkoord()) || VERSIE;
       const hit = await (await caches.open(PREFIX + akkoord)).match(key)
                || await (await caches.open(CACHE)).match(key);
-      return hit || fetch(req, { cache: "no-cache" });
+      return hit ? schoon(hit) : vers(req);
     })());
     return;
   }
   // Overige bestanden: altijd vers bij GitHub ophalen
-  e.respondWith(fetch(req, { cache: "no-cache" }).catch(() => fetch(req)));
+  e.respondWith(vers(req));
 });
 
 self.addEventListener('push', e => {
